@@ -122,3 +122,31 @@
 - `npm run build`：`tsc -b && vite build` 零错误、零 chunk 警告完成（2.31s）。
 - `node --check api/supabase.js` 与 `node --check public/sw.js`：语法校验通过。
 - `npm run deploy:check`：部署前自检通过。
+
+---
+
+## 2026-12-23：面试实战升级（全库跨章、模拟面试、答案分层与标签、v2 备份/Markdown 导入、翻页防抖与安全修复）
+
+### 1. 本次实现功能与改动
+
+1. **全库跨章节刷题 + 模拟面试抽题模式**
+   - `src/components/QuizView.tsx`：章节选择器新增「全部章节（全库综合）」选项（`__all__`），收藏、未掌握、待巩固、标签筛选与乱序洗牌均支持跨全库生效，并在全库模式下于卡片头部展示所属章节徽章。
+   - 新增 `src/lib/mockInterview.ts` 与 `src/components/MockInterviewPanel.tsx`：支持按范围（全库 / 全库未掌握 / 当前筛选）随机无放回抽取 10/15/20 题，脱稿口述后展开核对并按「没答上来 / 卡壳 / 对答如流」三档自评（自动同步掌握度），结束后输出综合得分、分章节表现与薄弱题列表，支持一键针对薄弱题再测一轮。
+2. **答案分层（「30 秒必背骨架」+「面试追问/个人笔记」）与标签系统**
+   - 新增 `supabase/migrations/004_question_layers_and_security.sql` 并通过 Supabase MCP 应用到线上项目 `fjmppvnxjuqkonrcgpkb`：为 `questions` 增加 `key_points`、`notes`、`tags`，为 `public_questions` 增加 `key_points`、`tags`（个人 `notes` 保持私密不公开）。
+   - 新增 `src/lib/tags.ts`，并在 `ManageView.tsx`（编辑表单 + Markdown 预览）与 `QuizView.tsx`（三层高亮展示 + 卡片内联「速记批注」编辑 + `#标签` 筛选与全库搜索）全链路支持。
+3. **v2 完整备份与 Markdown 笔记直接导入**
+   - `src/lib/importExport.ts` 与 `src/components/ImportExportView.tsx`：导出 JSON v2 完整包含 `favorited`、`mastery`、`viewed_count`、`key_points`、`notes`、`tags`（同时完全向下兼容 v1 导入）；新增 `parseMarkdownQuestionBank` 支持 `.md` 文件上传与粘贴导入（`## 章节 + ### 题目` 或 `Q:/A:`，自动识别标签/骨架/追问，并严格保护围栏代码块内的 `#include` / `#define` 不被误判为标题）。
+   - `src/hooks/useQuestionBank.ts` 与 `src/lib/demoBank.ts`：`importBank` 导入后自动恢复收藏与掌握度/刷题次数。
+4. **快速翻页防抖**
+   - `src/components/QuizView.tsx`：切题停留满 1.5 秒或主动展开答案/标记掌握度时才上报 `recordView`，快速连按「下一题」跳过时取消定时器，避免写放大与虚增已刷数。
+5. **Supabase 安全顾问清理与个人密码策略**
+   - 在 `001_initial_schema.sql` 与 `004_question_layers_and_security.sql` 中为 `public.set_updated_at()` 固定 `set search_path = ''`，线上复查 `get_advisors(security)` 确认 `function_search_path_mutable` 警告已清零。
+   - `auth_leaked_password_protection` 经查为 Supabase Pro 计划专属；按用户“个人自用、不限制密码复杂度”的明确要求，`AuthGate.tsx` 不做前端弱密码或复杂度拦截。
+
+### 2. 验证结果
+
+- `npm test`：21 个测试文件、**65/65 用例全部通过**（新增 `mockInterview.test.ts`，并扩展 `importExport.test.ts` 与 `QuizView.test.tsx`）。
+- `npm run build`：`tsc -b && vite build` 零错误、零体积警告完成（2.03s）。
+- `npm run deploy:check`：部署前自检通过。
+- Supabase MCP 远程验证：`questions` / `public_questions` 新字段均已生效，`function_search_path_mutable` 警告已消除。

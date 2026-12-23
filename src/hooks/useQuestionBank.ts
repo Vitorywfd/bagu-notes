@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
-import { parseQuestionBankImport } from "../lib/importExport";
+import { parseAnyQuestionBankImport } from "../lib/importExport";
+import { normalizeTags } from "../lib/tags";
 import { loadLocalMasteryMap, saveLocalMasteryMap } from "../lib/localState";
 import { buildMasteryMap, mergeProgressItem, nextMasteryProgressItem, nextProgressItem } from "../lib/progress";
 import { supabaseRest } from "../lib/supabaseRest";
@@ -198,15 +199,25 @@ export function useQuestionBank(user: User | null) {
     chapter_id: string;
     question: string;
     answer: string;
+    key_points?: string;
+    notes?: string;
+    tags?: string[];
   }) => {
     if (!user) return;
     const chapterQuestions = state.questions.filter((item) => item.chapter_id === input.chapter_id);
     const nextOrder = chapterQuestions.reduce((max, item) => Math.max(max, item.sort_order), 0) + 1;
+    const existing = input.id ? state.questions.find((item) => item.id === input.id) : undefined;
+    const keyPoints = input.key_points !== undefined ? input.key_points.trim() : existing?.key_points || "";
+    const notes = input.notes !== undefined ? input.notes.trim() : existing?.notes || "";
+    const tags = input.tags !== undefined ? normalizeTags(input.tags) : normalizeTags(existing?.tags);
     const payload = {
       user_id: user.id,
       chapter_id: input.chapter_id,
       question: input.question.trim(),
       answer: input.answer.trim(),
+      key_points: keyPoints,
+      notes,
+      tags,
       sort_order: nextOrder,
     };
 
@@ -221,6 +232,9 @@ export function useQuestionBank(user: User | null) {
           chapter_id: input.chapter_id,
           question: payload.question,
           answer: payload.answer,
+          key_points: payload.key_points,
+          notes: payload.notes,
+          tags: payload.tags,
         }),
       });
 
@@ -503,36 +517,116 @@ export function useQuestionBank(user: User | null) {
     }
   }, [localMastery, state.progress, user]);
 
-  const importBank = useCallback(async (rawJson: string) => {
+  const importBank = useCallback(async (rawInput: string) => {
     if (!user) return;
-    const bank: PortableQuestionBank = parseQuestionBankImport(rawJson);
+    const bank: PortableQuestionBank = parseAnyQuestionBankImport(rawInput);
     const client = requireClient();
+    const existingChapterByTitle = new Map(state.chapters.map((chapter) => [chapter.title, chapter]));
+    let maxChapterOrder = state.chapters.reduce((max, entry) => Math.max(max, entry.sort_order), 0);
+    const favoriteRows: Array<{ user_id: string; question_id: string }> = [];
+    const progressRows: Array<{
+      user_id: string;
+      question_id: string;
+      viewed_count: number;
+      last_viewed_at: string;
+      mastery: MasteryStatus;
+    }> = [];
+    const importedMastery: Record<string, MasteryStatus> = {};
+    const nowIso = new Date().toISOString();
 
     for (const chapter of bank.chapters) {
-      const { data, error } = await client
-        .from("chapters")
-        .upsert({ user_id: user.id, title: chapter.title, sort_order: chapter.sort_order }, { onConflict: "user_id,title" })
-        .select()
-        .single();
-      if (error) throw error;
+      let targetChapter = existingChapterByTitle.get(chapter.title);
+      if (!targetChapter) {
+        maxChapterOrder += 1;
+        const { data, error } = await client
+          .from("chapters")
+          .upsert(
+            { user_id: user.id, title: chapter.title, sort_order: chapter.sort_order || maxChapterOrder },
+            { onConflict: "user_id,title" },
+          )
+          .select()
+          .single();
+        if (error) throw error;
+        targetChapter = data as Chapter;
+        existingChapterByTitle.set(targetChapter.title, targetChapter);
+      }
 
       const related = bank.questions.filter((question) => question.chapterTitle === chapter.title);
       if (related.length) {
-        const { error: questionError } = await client.from("questions").upsert(
-          related.map((question) => ({
-            user_id: user.id,
-            chapter_id: data.id,
-            question: question.question,
-            answer: question.answer,
-            sort_order: question.sort_order,
-          })),
-          { onConflict: "user_id,chapter_id,question" },
-        );
+        const { data: savedRows, error: questionError } = await client
+          .from("questions")
+          .upsert(
+            related.map((question) => ({
+              user_id: user.id,
+              chapter_id: targetChapter!.id,
+              question: question.question,
+              answer: question.answer,
+              key_points: question.key_points || "",
+              notes: question.notes || "",
+              tags: normalizeTags(question.tags),
+              sort_order: question.sort_order,
+            })),
+            { onConflict: "user_id,chapter_id,question" },
+          )
+          .select("id, question");
         if (questionError) throw questionError;
+
+        const idByQuestion = new Map(
+          ((savedRows || []) as Array<{ id: string; question: string }>).map((row) => [row.question, row.id]),
+        );
+
+        for (const question of related) {
+          const questionId = idByQuestion.get(question.question);
+          if (!questionId) continue;
+
+          if (question.favorited) {
+            favoriteRows.push({ user_id: user.id, question_id: questionId });
+          }
+
+          if (question.mastery && question.mastery !== "unseen") {
+            progressRows.push({
+              user_id: user.id,
+              question_id: questionId,
+              viewed_count: Math.max(1, question.viewed_count || 1),
+              last_viewed_at: nowIso,
+              mastery: question.mastery,
+            });
+            importedMastery[questionId] = question.mastery;
+          } else if (question.viewed_count && question.viewed_count > 0) {
+            progressRows.push({
+              user_id: user.id,
+              question_id: questionId,
+              viewed_count: question.viewed_count,
+              last_viewed_at: nowIso,
+              mastery: "unseen",
+            });
+          }
+        }
       }
     }
+
+    if (favoriteRows.length) {
+      const { error: favError } = await client
+        .from("favorites")
+        .upsert(favoriteRows, { onConflict: "user_id,question_id" });
+      if (favError) throw favError;
+    }
+
+    if (progressRows.length) {
+      const { error: progError } = await client
+        .from("study_progress")
+        .upsert(progressRows, { onConflict: "user_id,question_id" });
+      if (progError && !isMissingMasteryColumn(progError)) throw progError;
+
+      if (Object.keys(importedMastery).length) {
+        const mergedLocal = { ...localMastery, ...importedMastery };
+        setLocalMastery(mergedLocal);
+        saveLocalMasteryMap(mergedLocal);
+      }
+    }
+
     await refresh();
-  }, [refresh, user]);
+  }, [localMastery, refresh, state.chapters, user]);
 
   const publishQuestion = useCallback(async (questionId: string) => {
     if (!user) return;
@@ -554,6 +648,8 @@ export function useQuestionBank(user: User | null) {
           chapter_title: chapter.title,
           question: question.question,
           answer: question.answer,
+          key_points: question.key_points || "",
+          tags: normalizeTags(question.tags),
         }),
       },
     );
@@ -626,6 +722,8 @@ export function useQuestionBank(user: User | null) {
       chapter_id: chapter.id,
       question: item.question,
       answer: item.answer,
+      key_points: item.key_points || "",
+      tags: normalizeTags(item.tags),
       sort_order: nextQuestionOrder,
     }, { onConflict: "user_id,chapter_id,question" });
     if (questionError) throw questionError;

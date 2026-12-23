@@ -5,6 +5,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { Eye, GripVertical, PenLine, Plus, Search, Trash2, X } from "lucide-react";
 import { AnswerContent } from "./AnswerContent";
 import { getErrorMessage } from "../lib/errorMessage";
+import { formatTagsInput, normalizeTags } from "../lib/tags";
 import type { Chapter, Question } from "../types";
 
 type Props = {
@@ -14,7 +15,15 @@ type Props = {
   onCreateChapter: (title: string) => Promise<void>;
   onUpdateChapter: (chapterId: string, title: string) => Promise<void>;
   onDeleteChapter: (chapterId: string) => Promise<void>;
-  onSaveQuestion: (input: { id?: string; chapter_id: string; question: string; answer: string }) => Promise<void>;
+  onSaveQuestion: (input: {
+    id?: string;
+    chapter_id: string;
+    question: string;
+    answer: string;
+    key_points?: string;
+    notes?: string;
+    tags?: string[];
+  }) => Promise<void>;
   onDeleteQuestion: (questionId: string) => Promise<void>;
   onReorderChapters: (activeId: string, overId: string) => Promise<void>;
   onReorderQuestions: (chapterId: string, activeId: string, overId: string) => Promise<void>;
@@ -24,7 +33,7 @@ type PendingDelete =
   | { type: "chapter"; id: string; title: string; questionCount: number }
   | { type: "question"; id: string; title: string };
 
-const emptyForm = { id: "", chapter_id: "", question: "", answer: "" };
+const emptyForm = { id: "", chapter_id: "", question: "", answer: "", key_points: "", notes: "", tagsInput: "" };
 
 function SortableRow({
   id,
@@ -105,7 +114,10 @@ export function ManageView(props: Props) {
     return questionList.filter(
       (question) =>
         question.question.toLowerCase().includes(keyword) ||
-        question.answer.toLowerCase().includes(keyword),
+        question.answer.toLowerCase().includes(keyword) ||
+        (question.key_points || "").toLowerCase().includes(keyword) ||
+        (question.notes || "").toLowerCase().includes(keyword) ||
+        (question.tags || []).some((tag) => tag.toLowerCase().includes(keyword)),
     );
   }, [questionFilter, questionList]);
   const isFilteringQuestions = Boolean(questionFilter.trim());
@@ -118,6 +130,9 @@ export function ManageView(props: Props) {
       chapter_id: activeQuestion.chapter_id,
       question: activeQuestion.question,
       answer: activeQuestion.answer,
+      key_points: activeQuestion.key_points || "",
+      notes: activeQuestion.notes || "",
+      tagsInput: formatTagsInput(activeQuestion.tags),
     });
     setSyncedActiveQuestionId(activeQuestion.id);
   }, [activeQuestion, creatingQuestion, syncedActiveQuestionId]);
@@ -157,6 +172,9 @@ export function ManageView(props: Props) {
       chapter_id: question.chapter_id,
       question: question.question,
       answer: question.answer,
+      key_points: question.key_points || "",
+      notes: question.notes || "",
+      tagsInput: formatTagsInput(question.tags),
     });
     formPanelRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }
@@ -332,6 +350,23 @@ export function ManageView(props: Props) {
           题干
           <textarea value={form.question} onChange={(event) => setForm({ ...form, question: event.target.value })} rows={3} placeholder="输入题目" />
         </label>
+        <label className="field-label">
+          标签（可选，逗号或空格分隔）
+          <input
+            value={form.tagsInput}
+            onChange={(event) => setForm({ ...form, tagsInput: event.target.value })}
+            placeholder="例如：高频, 面经真题, DMA"
+          />
+        </label>
+        <label className="field-label">
+          30 秒必背骨架（可选）
+          <textarea
+            value={form.key_points}
+            onChange={(event) => setForm({ ...form, key_points: event.target.value })}
+            rows={2}
+            placeholder="一句话核心结论或答题提纲，展开答案时置顶高亮"
+          />
+        </label>
         <div className="field-label">
           <div className="inline-row">
             <span>答案</span>
@@ -344,11 +379,25 @@ export function ManageView(props: Props) {
             </button>
           </div>
           {previewAnswer ? (
-            form.answer.trim() ? (
-              <AnswerContent markdown={form.answer} />
-            ) : (
-              <p className="muted">还没有输入答案内容。</p>
-            )
+            <div className="layered-answer-stack">
+              {form.key_points.trim() && (
+                <div className="answer-layer key-points">
+                  <div className="answer-layer-title">⚡ 30 秒必背骨架</div>
+                  <AnswerContent markdown={form.key_points} />
+                </div>
+              )}
+              {form.answer.trim() ? (
+                <AnswerContent markdown={form.answer} />
+              ) : (
+                <p className="muted">还没有输入答案内容。</p>
+              )}
+              {form.notes.trim() && (
+                <div className="answer-layer notes">
+                  <div className="answer-layer-title">💡 面试追问 / 个人踩坑笔记</div>
+                  <AnswerContent markdown={form.notes} />
+                </div>
+              )}
+            </div>
           ) : (
             <textarea
               aria-label="答案"
@@ -359,6 +408,15 @@ export function ManageView(props: Props) {
             />
           )}
         </div>
+        <label className="field-label">
+          面试官追问 / 个人踩坑笔记（可选）
+          <textarea
+            value={form.notes}
+            onChange={(event) => setForm({ ...form, notes: event.target.value })}
+            rows={3}
+            placeholder="记录常见追问、易错点或自己的记忆口诀（仅自己可见）"
+          />
+        </label>
         <div className="quiz-actions">
           <button className="primary-btn" disabled={busy === "题目已保存" || !currentChapterId || !form.question.trim() || !form.answer.trim()} onClick={() => run(async () => {
             await props.onSaveQuestion({
@@ -366,6 +424,9 @@ export function ManageView(props: Props) {
               chapter_id: currentChapterId,
               question: form.question,
               answer: form.answer,
+              key_points: form.key_points,
+              notes: form.notes,
+              tags: normalizeTags(form.tagsInput),
             });
             if (!form.id) {
               setForm({ ...emptyForm, chapter_id: currentChapterId });
@@ -416,7 +477,16 @@ export function ManageView(props: Props) {
                   disabled={Boolean(busy) || isFilteringQuestions}
                   className="question-row"
                 >
-                  <button className="question-edit-btn" onClick={() => editQuestion(question)}>Q{index + 1}. {question.question}</button>
+                  <button className="question-edit-btn" onClick={() => editQuestion(question)}>
+                    <span>Q{index + 1}. {question.question}</span>
+                    {Boolean(question.tags?.length) && (
+                      <span className="tag-row inline-tags">
+                        {question.tags!.map((tag) => (
+                          <em key={tag} className="tag-chip">#{tag}</em>
+                        ))}
+                      </span>
+                    )}
+                  </button>
                   <button
                     type="button"
                     className="icon-btn danger"

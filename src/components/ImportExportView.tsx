@@ -1,13 +1,16 @@
 import { useMemo, useRef, useState, type ChangeEvent } from "react";
-import { Copy, Download, FileUp, Upload } from "lucide-react";
-import { exportQuestionBank, parseQuestionBankImport } from "../lib/importExport";
+import { Copy, Download, FileText, FileUp, Upload } from "lucide-react";
+import { exportQuestionBank, parseAnyQuestionBankImport, sampleMarkdownNote } from "../lib/importExport";
 import { sampleBankJson } from "../data/sampleBank";
-import type { Chapter, Question } from "../types";
+import type { Chapter, MasteryStatus, Progress, Question } from "../types";
 
 type Props = {
   chapters: Chapter[];
   questions: Question[];
-  onImport: (rawJson: string) => Promise<void>;
+  favoriteIds?: Set<string>;
+  progress?: Progress[];
+  masteryMap?: Record<string, MasteryStatus>;
+  onImport: (rawInput: string) => Promise<void>;
 };
 
 function makeExportFileName() {
@@ -20,14 +23,28 @@ export function ImportExportView(props: Props) {
   const [importing, setImporting] = useState(false);
   const [message, setMessage] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const exported = useMemo(() => exportQuestionBank(props.chapters, props.questions), [props.chapters, props.questions]);
 
-  async function importRaw(value: string) {
+  const exported = useMemo(
+    () =>
+      exportQuestionBank(props.chapters, props.questions, {
+        favoriteIds: props.favoriteIds,
+        progress: props.progress,
+        masteryMap: props.masteryMap,
+      }),
+    [props.chapters, props.favoriteIds, props.masteryMap, props.progress, props.questions],
+  );
+
+  const masteredCount = useMemo(() => {
+    const map = props.masteryMap || {};
+    return Object.values(map).filter((status) => status === "mastered" || status === "fuzzy").length;
+  }, [props.masteryMap]);
+
+  async function importRaw(value: string, fileName?: string) {
     if (importing) return;
     setImporting(true);
     setMessage("");
     try {
-      const parsed = parseQuestionBankImport(value);
+      const parsed = parseAnyQuestionBankImport(value, fileName);
       await props.onImport(value);
       setRaw("");
       setMessage(`导入完成：共 ${parsed.chapters.length} 个章节、${parsed.questions.length} 道题`);
@@ -46,9 +63,9 @@ export function ImportExportView(props: Props) {
     try {
       const content = await file.text();
       setRaw(content);
-      await importRaw(content);
+      await importRaw(content, file.name);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "读取 JSON 文件失败");
+      setMessage(error instanceof Error ? error.message : "读取导入文件失败");
     }
   }
 
@@ -84,12 +101,14 @@ export function ImportExportView(props: Props) {
   return (
     <section className="manage-stack">
       <div className="panel">
-        <h2>导入题库</h2>
-        <p className="muted">支持直接选择本地 .json 文件，或粘贴 JSON 后导入。建议先下载备份。</p>
+        <h2>导入题库（JSON / Markdown）</h2>
+        <p className="muted">
+          支持选择本地 <code>.json</code> 或 <code>.md</code> 笔记文件，或直接粘贴内容导入（Markdown 使用 <code>## 章节</code> + <code>### 题目</code>）。
+        </p>
         <input
           ref={fileInputRef}
           type="file"
-          accept=".json,application/json"
+          accept=".json,.md,.markdown,application/json,text/markdown"
           aria-label="选择 JSON 文件"
           className="visually-hidden"
           onChange={handleFileChange}
@@ -101,7 +120,15 @@ export function ImportExportView(props: Props) {
             disabled={importing}
             onClick={() => fileInputRef.current?.click()}
           >
-            <FileUp size={18} /> {importing ? "导入中..." : "选择 JSON 文件导入"}
+            <FileUp size={18} /> {importing ? "导入中..." : "选择 JSON / MD 文件"}
+          </button>
+          <button
+            type="button"
+            className="secondary-btn"
+            disabled={importing}
+            onClick={() => setRaw(sampleMarkdownNote)}
+          >
+            <FileText size={17} /> 填入 Markdown 示例
           </button>
           <button
             type="button"
@@ -109,10 +136,15 @@ export function ImportExportView(props: Props) {
             disabled={importing}
             onClick={() => setRaw(sampleBankJson)}
           >
-            填入示例题库
+            填入 JSON 示例
           </button>
         </div>
-        <textarea value={raw} onChange={(event) => setRaw(event.target.value)} rows={10} placeholder="粘贴题库 JSON" />
+        <textarea
+          value={raw}
+          onChange={(event) => setRaw(event.target.value)}
+          rows={10}
+          placeholder="粘贴题库 JSON 或 Markdown 笔记（## 章节 / ### 题目）"
+        />
         <div className="quiz-actions">
           <button type="button" className="primary-btn" disabled={importing || !raw.trim()} onClick={() => importRaw(raw)}>
             <Upload size={18} /> {importing ? "导入中..." : "导入"}
@@ -121,8 +153,12 @@ export function ImportExportView(props: Props) {
       </div>
 
       <div className="panel">
-        <h2>导出题库</h2>
-        <p className="muted">当前共 {props.chapters.length} 个章节、{props.questions.length} 道题。</p>
+        <h2>导出完整备份（含收藏与掌握度）</h2>
+        <p className="muted">
+          当前共 {props.chapters.length} 个章节、{props.questions.length} 道题
+          {props.favoriteIds ? `、${props.favoriteIds.size} 题收藏` : ""}
+          {masteredCount > 0 ? `、${masteredCount} 题已标掌握度` : ""}（同时包含必背骨架、笔记和标签）。
+        </p>
         <textarea value={exported} readOnly rows={10} />
         <div className="quiz-actions">
           <button type="button" className="primary-btn" onClick={downloadExport}>

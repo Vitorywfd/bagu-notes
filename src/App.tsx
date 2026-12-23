@@ -142,6 +142,7 @@ function AppShell({
           onToggleFavorite={bank.toggleFavorite}
           onRecordView={bank.recordView}
           onSetMastery={bank.setMastery}
+          onSaveQuestion={bank.upsertQuestion}
           onCurrentQuestionChange={setActiveQuestionId}
           onEditCurrentQuestion={(questionId) => {
             setActiveQuestionId(questionId);
@@ -165,7 +166,14 @@ function AppShell({
           />
         )}
         {tab === "import" && (
-          <ImportExportView chapters={bank.chapters} questions={bank.questions} onImport={bank.importBank} />
+          <ImportExportView
+            chapters={bank.chapters}
+            questions={bank.questions}
+            favoriteIds={bank.favoriteIds}
+            progress={bank.progress}
+            masteryMap={bank.masteryMap}
+            onImport={bank.importBank}
+          />
         )}
         {tab === "public" && (
           <PublicBankView

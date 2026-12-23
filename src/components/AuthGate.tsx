@@ -27,11 +27,6 @@ export function AuthGate() {
       return;
     }
 
-    if (mode === "signup" && password.length < 6) {
-      setMessage("密码至少需要 6 位。");
-      return;
-    }
-
     setBusy(true);
     setMessage("");
     try {

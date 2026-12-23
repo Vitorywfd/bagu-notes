@@ -58,6 +58,7 @@ describe("QuizView", () => {
         viewedCount={1}
         resumeQuestionId="question-2"
         loading={false}
+        viewDebounceMs={20}
         onToggleFavorite={vi.fn().mockResolvedValue(undefined)}
         onRecordView={onRecordView}
         onCurrentQuestionChange={vi.fn()}
@@ -135,6 +136,7 @@ describe("QuizView", () => {
           viewedCount={1}
           resumeQuestionId={resumeQuestionId}
           loading={false}
+          viewDebounceMs={20}
           onToggleFavorite={vi.fn().mockResolvedValue(undefined)}
           onRecordView={async (questionId) => {
             setResumeQuestionId(questionId);
@@ -251,5 +253,116 @@ describe("QuizView", () => {
     await waitFor(() => {
       expect(onToggleFavorite).toHaveBeenCalledWith("q-2");
     });
+  });
+
+  it("debounces rapid question flipping and records immediately when opening the answer", async () => {
+    const onRecordView = vi.fn().mockResolvedValue(undefined);
+    const chapters = [chapter("c1", "1. C语言篇")];
+    const questions = [
+      question("q-1", "c1", "第一题", 1),
+      question("q-2", "c1", "第二题", 2),
+      question("q-3", "c1", "第三题", 3),
+    ];
+
+    render(
+      <QuizView
+        chapters={chapters}
+        questions={questions}
+        favoriteIds={new Set()}
+        viewedCount={0}
+        resumeQuestionId=""
+        loading={false}
+        viewDebounceMs={200}
+        onToggleFavorite={vi.fn().mockResolvedValue(undefined)}
+        onRecordView={onRecordView}
+        onCurrentQuestionChange={vi.fn()}
+      />,
+    );
+
+    // Rapidly flip Q1 -> Q2 -> Q3 before debounce fires
+    fireEvent.click(screen.getByRole("button", { name: /下一题/ }));
+    fireEvent.click(screen.getByRole("button", { name: /下一题/ }));
+
+    expect(onRecordView).not.toHaveBeenCalled();
+
+    // Open answer on Q3 -> records Q3 immediately without recording Q1/Q2
+    fireEvent.click(screen.getByRole("button", { name: "Q3. 第三题" }));
+    await waitFor(() => {
+      expect(onRecordView).toHaveBeenCalledWith("q-3");
+    });
+    expect(onRecordView).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports all-chapters cross-chapter mode, layered answers, tag filtering, and mock interview", async () => {
+    const onSetMastery = vi.fn().mockResolvedValue(undefined);
+    const onSaveQuestion = vi.fn().mockResolvedValue(undefined);
+    const chapters = [chapter("c1", "1. C语言篇"), chapter("c2", "2. 电机控制篇")];
+    const questions: Question[] = [
+      {
+        ...question("q-1", "c1", "指针与数组区别", 1),
+        key_points: "数组名是常量地址，指针是变量。",
+        notes: "追问：sizeof(arr) 与 sizeof(ptr)。",
+        tags: ["高频"],
+      },
+      {
+        ...question("q-2", "c2", "FOC 核心思想", 1),
+        tags: ["电机"],
+      },
+    ];
+
+    render(
+      <QuizView
+        chapters={chapters}
+        questions={questions}
+        favoriteIds={new Set()}
+        viewedCount={0}
+        resumeQuestionId=""
+        loading={false}
+        viewDebounceMs={20}
+        onToggleFavorite={vi.fn().mockResolvedValue(undefined)}
+        onRecordView={vi.fn().mockResolvedValue(undefined)}
+        onSetMastery={onSetMastery}
+        onSaveQuestion={onSaveQuestion}
+        onCurrentQuestionChange={vi.fn()}
+      />,
+    );
+
+    // Switch to all chapters
+    fireEvent.change(screen.getByLabelText("章节"), { target: { value: "__all__" } });
+    expect(screen.getByText("题目 1 / 2")).toBeInTheDocument();
+
+    // Expand layered answer
+    fireEvent.click(screen.getByRole("button", { name: "Q1. 指针与数组区别" }));
+    expect(screen.getByText("⚡ 30 秒必背骨架")).toBeInTheDocument();
+    expect(screen.getByText("数组名是常量地址，指针是变量。")).toBeInTheDocument();
+    expect(screen.getByText("💡 面试追问 / 个人笔记")).toBeInTheDocument();
+
+    // Filter by tag #电机 -> switches to q-2
+    fireEvent.click(screen.getByRole("button", { name: "#电机" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Q1. FOC 核心思想" })).toBeInTheDocument();
+    });
+
+    // Inline quick note save
+    fireEvent.click(screen.getByRole("button", { name: "速记批注" }));
+    fireEvent.change(screen.getByLabelText("30 秒必背骨架"), { target: { value: "磁场定向解耦控制" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
+    await waitFor(() => {
+      expect(onSaveQuestion).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "q-2", key_points: "磁场定向解耦控制" }),
+      );
+    });
+
+    // Enter mock interview mode, complete a round, and reach summary
+    fireEvent.click(screen.getByRole("button", { name: "模拟面试" }));
+    fireEvent.click(screen.getByRole("button", { name: /开始模拟面试/ }));
+    fireEvent.click(screen.getByRole("button", { name: "对答如流" }));
+    fireEvent.click(screen.getByRole("button", { name: "没答上来" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("本轮模拟面试复盘")).toBeInTheDocument();
+    });
+    expect(screen.getByText("综合得分 50%")).toBeInTheDocument();
+    expect(onSetMastery).toHaveBeenCalledTimes(2);
   });
 });

@@ -26,7 +26,15 @@ export function useDemoQuestionBank() {
     createChapter: async (title: string) => { store.current.createChapter(title); sync(); },
     updateChapter: async (chapterId: string, title: string) => { store.current.updateChapter(chapterId, title); sync(); },
     deleteChapter: async (chapterId: string) => { store.current.deleteChapter(chapterId); sync(); },
-    upsertQuestion: async (input: { id?: string; chapter_id: string; question: string; answer: string }) => {
+    upsertQuestion: async (input: {
+      id?: string;
+      chapter_id: string;
+      question: string;
+      answer: string;
+      key_points?: string;
+      notes?: string;
+      tags?: string[];
+    }) => {
       store.current.saveQuestion(input);
       sync();
     },

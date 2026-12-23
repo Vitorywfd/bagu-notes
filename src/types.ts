@@ -15,6 +15,9 @@ export type Question = {
   chapter_id: UUID;
   question: string;
   answer: string;
+  key_points?: string;
+  notes?: string;
+  tags?: string[];
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -27,6 +30,8 @@ export type PublicQuestion = {
   chapter_title: string;
   question: string;
   answer: string;
+  key_points?: string;
+  tags?: string[];
   created_at: string;
 };
 
@@ -53,6 +58,12 @@ export type PortableQuestion = {
   question: string;
   answer: string;
   sort_order: number;
+  key_points?: string;
+  notes?: string;
+  tags?: string[];
+  favorited?: boolean;
+  mastery?: MasteryStatus;
+  viewed_count?: number;
 };
 
 export type PortableChapter = {
@@ -61,7 +72,7 @@ export type PortableChapter = {
 };
 
 export type PortableQuestionBank = {
-  version: 1;
+  version: 1 | 2;
   exportedAt: string;
   chapters: PortableChapter[];
   questions: PortableQuestion[];

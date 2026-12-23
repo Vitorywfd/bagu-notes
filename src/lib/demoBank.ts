@@ -1,4 +1,5 @@
-import { parseQuestionBankImport } from "./importExport";
+import { parseAnyQuestionBankImport } from "./importExport";
+import { normalizeTags } from "./tags";
 import { reorderChapters as reorderChapterItems, reorderQuestions as reorderQuestionItems } from "./reorder";
 import { sampleBankJson } from "../data/sampleBank";
 import type { Chapter, Favorite, MasteryStatus, PortableQuestionBank, Progress, PublicQuestion, Question } from "../types";
@@ -22,7 +23,7 @@ function makeId(prefix: string) {
 }
 
 function initialState(): DemoState {
-  return materializeBank(parseQuestionBankImport(sampleBankJson));
+  return materializeBank(parseAnyQuestionBankImport(sampleBankJson));
 }
 
 function materializeBank(bank: PortableQuestionBank): DemoState {
@@ -90,7 +91,15 @@ export function createDemoBankStore(seed: DemoState = initialState()) {
     };
   };
 
-  const saveQuestion = (input: { id?: string; chapter_id: string; question: string; answer: string }) => {
+  const saveQuestion = (input: {
+    id?: string;
+    chapter_id: string;
+    question: string;
+    answer: string;
+    key_points?: string;
+    notes?: string;
+    tags?: string[];
+  }) => {
     const existing = input.id ? state.questions.find((item) => item.id === input.id) : null;
     const question: Question = {
       id: existing?.id || makeId("question"),
@@ -98,6 +107,9 @@ export function createDemoBankStore(seed: DemoState = initialState()) {
       chapter_id: input.chapter_id,
       question: input.question.trim(),
       answer: input.answer.trim(),
+      key_points: input.key_points !== undefined ? input.key_points.trim() : existing?.key_points || "",
+      notes: input.notes !== undefined ? input.notes.trim() : existing?.notes || "",
+      tags: input.tags !== undefined ? normalizeTags(input.tags) : existing?.tags || [],
       sort_order: existing?.sort_order || state.questions.filter((item) => item.chapter_id === input.chapter_id).length + 1,
       created_at: existing?.created_at || now(),
       updated_at: now(),
@@ -176,20 +188,32 @@ export function createDemoBankStore(seed: DemoState = initialState()) {
     };
   };
 
-  const importBank = (rawJson: string) => {
-    const bank = parseQuestionBankImport(rawJson);
+  const importBank = (rawInput: string) => {
+    const bank = parseAnyQuestionBankImport(rawInput);
     for (const chapterInput of bank.chapters) {
       let chapter = state.chapters.find((item) => item.title === chapterInput.title);
       if (!chapter) chapter = createChapter(chapterInput.title);
 
       for (const questionInput of bank.questions.filter((item) => item.chapterTitle === chapterInput.title)) {
         const existing = state.questions.find((item) => item.chapter_id === chapter.id && item.question === questionInput.question);
-        saveQuestion({
+        const saved = saveQuestion({
           id: existing?.id,
           chapter_id: chapter.id,
           question: questionInput.question,
           answer: questionInput.answer,
+          key_points: questionInput.key_points,
+          notes: questionInput.notes,
+          tags: questionInput.tags,
         });
+
+        if (questionInput.favorited && !state.favorites.some((fav) => fav.question_id === saved.id)) {
+          toggleFavorite(saved.id);
+        }
+        if (questionInput.mastery && questionInput.mastery !== "unseen") {
+          setMastery(saved.id, questionInput.mastery);
+        } else if (questionInput.viewed_count && questionInput.viewed_count > 0) {
+          recordView(saved.id);
+        }
       }
     }
   };
@@ -206,6 +230,8 @@ export function createDemoBankStore(seed: DemoState = initialState()) {
       chapter_title: chapter.title,
       question: question.question,
       answer: question.answer,
+      key_points: question.key_points || "",
+      tags: question.tags || [],
       created_at: existing?.created_at || now(),
     };
     state = {
@@ -234,6 +260,8 @@ export function createDemoBankStore(seed: DemoState = initialState()) {
       chapter_id: chapter.id,
       question: item.question,
       answer: item.answer,
+      key_points: item.key_points,
+      tags: item.tags,
     });
   };
 
