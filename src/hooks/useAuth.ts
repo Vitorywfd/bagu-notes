@@ -10,13 +10,30 @@ export function useAuth() {
     if (!supabase) return;
     let alive = true;
 
-    supabase.auth.getUser().then(({ data }) => {
-      if (!alive) return;
-      setUser(data.user);
-      setLoading(false);
-    });
+    supabase.auth
+      .getUser()
+      .then(({ data, error }) => {
+        if (!alive) return;
+        setUser(error ? null : data.user);
+      })
+      .catch(async () => {
+        if (!alive || !supabase) return;
+        try {
+          const { data } = await supabase.auth.getSession();
+          if (!alive) return;
+          setUser(data.session?.user ?? null);
+        } catch {
+          if (!alive) return;
+          setUser(null);
+        }
+      })
+      .finally(() => {
+        if (!alive) return;
+        setLoading(false);
+      });
 
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!alive) return;
       setUser(session?.user ?? null);
       setLoading(false);
     });

@@ -36,11 +36,14 @@ export type Favorite = {
   created_at: string;
 };
 
+export type MasteryStatus = "unseen" | "fuzzy" | "mastered";
+
 export type Progress = {
   user_id: UUID;
   question_id: UUID;
   viewed_count: number;
   last_viewed_at: string;
+  mastery?: MasteryStatus;
 };
 
 export type AppTab = "quiz" | "manage" | "public" | "import";

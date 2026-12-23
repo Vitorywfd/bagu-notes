@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
 import { parseQuestionBankImport } from "../lib/importExport";
-import { mergeProgressItem, nextProgressItem } from "../lib/progress";
+import { loadLocalMasteryMap, saveLocalMasteryMap } from "../lib/localState";
+import { buildMasteryMap, mergeProgressItem, nextMasteryProgressItem, nextProgressItem } from "../lib/progress";
 import { supabaseRest } from "../lib/supabaseRest";
 import { getErrorMessage } from "../lib/errorMessage";
 import { reorderChapters as reorderChapterItems, reorderQuestions as reorderQuestionItems } from "../lib/reorder";
-import type { Chapter, Favorite, PortableQuestionBank, Progress, PublicQuestion, Question } from "../types";
+import type { Chapter, Favorite, MasteryStatus, PortableQuestionBank, Progress, PublicQuestion, Question } from "../types";
 
 type BankState = {
   chapters: Chapter[];
@@ -30,84 +31,167 @@ function isMissingPublicQuestionsTable(error: unknown) {
   return code === "42P01" || message.includes("public_questions");
 }
 
+function isMissingMasteryColumn(error: unknown) {
+  if (!error || typeof error !== "object") return false;
+  const message = "message" in error ? String((error as { message?: unknown }).message).toLowerCase() : "";
+  const code = "code" in error ? String((error as { code?: unknown }).code) : "";
+  return code === "42703" || code === "PGRST204" || message.includes("mastery");
+}
+
 export function useQuestionBank(user: User | null) {
   const [state, setState] = useState<BankState>(emptyState);
+  const [localMastery, setLocalMastery] = useState<Record<string, MasteryStatus>>(loadLocalMasteryMap);
   const [loading, setLoading] = useState(false);
+  const [publicLoading, setPublicLoading] = useState(false);
+  const [publicLoaded, setPublicLoaded] = useState(false);
+  const publicLoadedRef = useRef(false);
   const [message, setMessage] = useState("");
+
+  const loadPublicQuestions = useCallback(async (force = false) => {
+    if (!user) return;
+    if (publicLoadedRef.current && !force) return;
+
+    setPublicLoading(true);
+    try {
+      const client = requireClient();
+      const result = await client
+        .from("public_questions")
+        .select("*")
+        .order("created_at", { ascending: false });
+
+      if (result.error) {
+        if (isMissingPublicQuestionsTable(result.error)) {
+          setState((current) => ({ ...current, publicQuestions: [] }));
+          setMessage("公共题库表还未创建。请先在 Supabase SQL Editor 执行 public_questions 迁移 SQL。");
+          publicLoadedRef.current = true;
+          setPublicLoaded(true);
+          return;
+        }
+        throw result.error;
+      }
+
+      setState((current) => ({
+        ...current,
+        publicQuestions: (result.data || []) as PublicQuestion[],
+      }));
+      publicLoadedRef.current = true;
+      setPublicLoaded(true);
+    } catch (error) {
+      setMessage(getErrorMessage(error, "加载公共题库失败"));
+    } finally {
+      setPublicLoading(false);
+    }
+  }, [user]);
 
   const refresh = useCallback(async () => {
     if (!user) {
       setState(emptyState);
+      publicLoadedRef.current = false;
+      setPublicLoaded(false);
       return;
     }
     setLoading(true);
     setMessage("");
     try {
       const client = requireClient();
-      const [chapters, questions, favorites, progress, publicQuestions] = await Promise.all([
+      const [chapters, questions, favorites, progress] = await Promise.all([
         client.from("chapters").select("*").order("sort_order").order("created_at"),
         client.from("questions").select("*").order("sort_order").order("created_at"),
         client.from("favorites").select("*"),
         client.from("study_progress").select("*"),
-        client.from("public_questions").select("*").order("created_at", { ascending: false }),
       ]);
 
       for (const result of [chapters, questions, favorites, progress]) {
         if (result.error) throw result.error;
       }
-      if (publicQuestions.error && !isMissingPublicQuestionsTable(publicQuestions.error)) {
-        throw publicQuestions.error;
-      }
 
-      setState({
+      setState((current) => ({
         chapters: (chapters.data || []) as Chapter[],
         questions: (questions.data || []) as Question[],
         favorites: (favorites.data || []) as Favorite[],
         progress: (progress.data || []) as Progress[],
-        publicQuestions: publicQuestions.error ? [] : (publicQuestions.data || []) as PublicQuestion[],
-      });
-      if (publicQuestions.error) {
-        setMessage("公共题库表还未创建。请先在 Supabase SQL Editor 执行 public_questions 迁移 SQL。");
+        publicQuestions: current.publicQuestions,
+      }));
+
+      if (publicLoadedRef.current) {
+        await loadPublicQuestions(true);
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "加载题库失败");
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [loadPublicQuestions, user]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   const favoriteIds = useMemo(() => new Set(state.favorites.map((item) => item.question_id)), [state.favorites]);
+  const masteryMap = useMemo(() => buildMasteryMap(state.progress, localMastery), [localMastery, state.progress]);
 
   const createChapter = useCallback(async (title: string) => {
     const trimmed = title.trim();
     if (!trimmed || !user) return;
     const client = requireClient();
-    const { error } = await client.from("chapters").insert({
-      user_id: user.id,
-      title: trimmed,
-      sort_order: state.chapters.length + 1,
-    });
+    const nextOrder = state.chapters.reduce((max, entry) => Math.max(max, entry.sort_order), 0) + 1;
+    const { data, error } = await client
+      .from("chapters")
+      .insert({
+        user_id: user.id,
+        title: trimmed,
+        sort_order: nextOrder,
+      })
+      .select()
+      .single();
     if (error) throw error;
-    await refresh();
-  }, [refresh, state.chapters.length, user]);
+    if (data) {
+      setState((current) => ({
+        ...current,
+        chapters: [...current.chapters, data as Chapter],
+      }));
+    } else {
+      await refresh();
+    }
+  }, [refresh, state.chapters, user]);
 
   const updateChapter = useCallback(async (chapterId: string, title: string) => {
     const client = requireClient();
-    const { error } = await client.from("chapters").update({ title: title.trim() }).eq("id", chapterId);
+    const { data, error } = await client
+      .from("chapters")
+      .update({ title: title.trim() })
+      .eq("id", chapterId)
+      .select()
+      .single();
     if (error) throw error;
-    await refresh();
+    if (data) {
+      const updated = data as Chapter;
+      setState((current) => ({
+        ...current,
+        chapters: current.chapters.map((chapter) => (chapter.id === updated.id ? updated : chapter)),
+      }));
+    } else {
+      await refresh();
+    }
   }, [refresh]);
 
   const deleteChapter = useCallback(async (chapterId: string) => {
     const client = requireClient();
     const { error } = await client.from("chapters").delete().eq("id", chapterId);
     if (error) throw error;
-    await refresh();
-  }, [refresh]);
+    setState((current) => {
+      const removedQuestionIds = new Set(
+        current.questions.filter((question) => question.chapter_id === chapterId).map((question) => question.id),
+      );
+      return {
+        ...current,
+        chapters: current.chapters.filter((chapter) => chapter.id !== chapterId),
+        questions: current.questions.filter((question) => question.chapter_id !== chapterId),
+        favorites: current.favorites.filter((favorite) => !removedQuestionIds.has(favorite.question_id)),
+        progress: current.progress.filter((item) => !removedQuestionIds.has(item.question_id)),
+      };
+    });
+  }, []);
 
   const upsertQuestion = useCallback(async (input: {
     id?: string;
@@ -116,12 +200,14 @@ export function useQuestionBank(user: User | null) {
     answer: string;
   }) => {
     if (!user) return;
+    const chapterQuestions = state.questions.filter((item) => item.chapter_id === input.chapter_id);
+    const nextOrder = chapterQuestions.reduce((max, item) => Math.max(max, item.sort_order), 0) + 1;
     const payload = {
       user_id: user.id,
       chapter_id: input.chapter_id,
       question: input.question.trim(),
       answer: input.answer.trim(),
-      sort_order: state.questions.filter((item) => item.chapter_id === input.chapter_id).length + 1,
+      sort_order: nextOrder,
     };
 
     if (input.id) {
@@ -172,8 +258,13 @@ export function useQuestionBank(user: User | null) {
     const client = requireClient();
     const { error } = await client.from("questions").delete().eq("id", questionId);
     if (error) throw error;
-    await refresh();
-  }, [refresh]);
+    setState((current) => ({
+      ...current,
+      questions: current.questions.filter((question) => question.id !== questionId),
+      favorites: current.favorites.filter((favorite) => favorite.question_id !== questionId),
+      progress: current.progress.filter((item) => item.question_id !== questionId),
+    }));
+  }, []);
 
   const reorderChapters = useCallback(async (activeId: string, overId: string) => {
     if (!user || activeId === overId) return;
@@ -182,21 +273,32 @@ export function useQuestionBank(user: User | null) {
     const chapters = reorderChapterItems(previousChapters, activeId, overId);
     if (chapters === previousChapters) return;
 
+    const previousById = new Map(previousChapters.map((chapter) => [chapter.id, chapter]));
+    const changed = chapters.filter((chapter) => {
+      const prev = previousById.get(chapter.id);
+      return !prev || prev.sort_order !== chapter.sort_order || prev.title !== chapter.title;
+    });
+    if (!changed.length) return;
+
     setMessage("");
     setState((current) => ({ ...current, chapters }));
 
     try {
-      await Promise.all(chapters.map((chapter) => supabaseRest<Chapter[]>(
-        `/rest/v1/chapters?id=eq.${encodeURIComponent(chapter.id)}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Prefer: "return=minimal",
-          },
-          body: JSON.stringify({ title: chapter.title, sort_order: chapter.sort_order }),
+      await supabaseRest<Chapter[]>("/rest/v1/chapters?on_conflict=id", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Prefer: "resolution=merge-duplicates,return=minimal",
         },
-      )));
+        body: JSON.stringify(
+          changed.map((chapter) => ({
+            id: chapter.id,
+            user_id: user.id,
+            title: chapter.title,
+            sort_order: chapter.sort_order,
+          })),
+        ),
+      });
     } catch (error) {
       await refresh();
       const message = getErrorMessage(error, "章节顺序保存失败，请稍后重试。");
@@ -214,6 +316,13 @@ export function useQuestionBank(user: User | null) {
     const reordered = reorderQuestionItems(chapterQuestions, activeId, overId);
     if (reordered === chapterQuestions) return;
 
+    const previousById = new Map(chapterQuestions.map((question) => [question.id, question]));
+    const changed = reordered.filter((question) => {
+      const prev = previousById.get(question.id);
+      return !prev || prev.sort_order !== question.sort_order;
+    });
+    if (!changed.length) return;
+
     const previousQuestions = state.questions;
     const byId = new Map(reordered.map((question) => [question.id, question]));
     const questions = previousQuestions
@@ -224,17 +333,23 @@ export function useQuestionBank(user: User | null) {
     setState((current) => ({ ...current, questions }));
 
     try {
-      await Promise.all(reordered.map((question) => supabaseRest<Question[]>(
-        `/rest/v1/questions?id=eq.${encodeURIComponent(question.id)}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Prefer: "return=minimal",
-          },
-          body: JSON.stringify({ sort_order: question.sort_order }),
+      await supabaseRest<Question[]>("/rest/v1/questions?on_conflict=id", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Prefer: "resolution=merge-duplicates,return=minimal",
         },
-      )));
+        body: JSON.stringify(
+          changed.map((question) => ({
+            id: question.id,
+            user_id: user.id,
+            chapter_id: question.chapter_id,
+            question: question.question,
+            answer: question.answer,
+            sort_order: question.sort_order,
+          })),
+        ),
+      });
     } catch (error) {
       await refresh();
       const message = getErrorMessage(error, "题目顺序保存失败，请稍后重试。");
@@ -292,6 +407,7 @@ export function useQuestionBank(user: User | null) {
     if (!user) return;
     const previousProgress = state.progress;
     const progressItem = nextProgressItem(previousProgress, user.id, questionId, new Date().toISOString());
+    const { mastery: _omitMastery, ...basePayload } = progressItem;
 
     setMessage("");
     setState((current) => ({
@@ -306,7 +422,7 @@ export function useQuestionBank(user: User | null) {
           "Content-Type": "application/json",
           Prefer: "resolution=merge-duplicates,return=representation",
         },
-        body: JSON.stringify(progressItem),
+        body: JSON.stringify(basePayload),
       });
 
       if (savedProgress) {
@@ -322,6 +438,70 @@ export function useQuestionBank(user: User | null) {
       throw new Error(message);
     }
   }, [state.progress, user]);
+
+  const setMastery = useCallback(async (questionId: string, mastery: MasteryStatus) => {
+    if (!user) return;
+    const previousProgress = state.progress;
+    const previousLocalMastery = localMastery;
+    const nextLocalMastery = { ...previousLocalMastery, [questionId]: mastery };
+    const progressItem = nextMasteryProgressItem(
+      previousProgress,
+      user.id,
+      questionId,
+      mastery,
+      new Date().toISOString(),
+    );
+
+    setMessage("");
+    setLocalMastery(nextLocalMastery);
+    saveLocalMasteryMap(nextLocalMastery);
+    setState((current) => ({
+      ...current,
+      progress: mergeProgressItem(current.progress, progressItem),
+    }));
+
+    try {
+      const [savedProgress] = await supabaseRest<Progress[]>("/rest/v1/study_progress?on_conflict=user_id,question_id", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Prefer: "resolution=merge-duplicates,return=representation",
+        },
+        body: JSON.stringify(progressItem),
+      });
+
+      if (savedProgress) {
+        setState((current) => ({
+          ...current,
+          progress: mergeProgressItem(current.progress, { ...savedProgress, mastery: savedProgress.mastery || mastery }),
+        }));
+      }
+    } catch (error) {
+      if (isMissingMasteryColumn(error)) {
+        const { mastery: _omitMastery, ...basePayload } = progressItem;
+        try {
+          await supabaseRest<Progress[]>("/rest/v1/study_progress?on_conflict=user_id,question_id", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Prefer: "resolution=merge-duplicates,return=minimal",
+            },
+            body: JSON.stringify(basePayload),
+          });
+        } catch {
+          // Local mastery remains saved even if fallback progress write fails.
+        }
+        return;
+      }
+
+      setLocalMastery(previousLocalMastery);
+      saveLocalMasteryMap(previousLocalMastery);
+      setState((current) => ({ ...current, progress: previousProgress }));
+      const message = getErrorMessage(error, "掌握状态保存失败，请稍后重试。");
+      setMessage(message);
+      throw new Error(message);
+    }
+  }, [localMastery, state.progress, user]);
 
   const importBank = useCallback(async (rawJson: string) => {
     if (!user) return;
@@ -360,64 +540,108 @@ export function useQuestionBank(user: User | null) {
     if (!question) throw new Error("题目不存在");
     const chapter = state.chapters.find((item) => item.id === question.chapter_id);
     if (!chapter) throw new Error("章节不存在");
-    await supabaseRest<PublicQuestion[]>("/rest/v1/public_questions?on_conflict=owner_id,source_question_id", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Prefer: "resolution=merge-duplicates,return=representation",
+    const [published] = await supabaseRest<PublicQuestion[]>(
+      "/rest/v1/public_questions?on_conflict=owner_id,source_question_id",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Prefer: "resolution=merge-duplicates,return=representation",
+        },
+        body: JSON.stringify({
+          owner_id: user.id,
+          source_question_id: question.id,
+          chapter_title: chapter.title,
+          question: question.question,
+          answer: question.answer,
+        }),
       },
-      body: JSON.stringify({
-      owner_id: user.id,
-      source_question_id: question.id,
-      chapter_title: chapter.title,
-      question: question.question,
-      answer: question.answer,
-      }),
-    });
-    await refresh();
-  }, [refresh, state.chapters, state.questions, user]);
+    );
+    if (published) {
+      setState((current) => ({
+        ...current,
+        publicQuestions: [
+          published,
+          ...current.publicQuestions.filter((item) => item.id !== published.id),
+        ],
+      }));
+    } else {
+      await loadPublicQuestions(true);
+    }
+  }, [loadPublicQuestions, state.chapters, state.questions, user]);
 
   const deletePublicQuestion = useCallback(async (publicQuestionId: string) => {
     await supabaseRest<null>(`/rest/v1/public_questions?id=eq.${encodeURIComponent(publicQuestionId)}`, {
       method: "DELETE",
     });
-    await refresh();
-  }, [refresh]);
+    setState((current) => ({
+      ...current,
+      publicQuestions: current.publicQuestions.filter((item) => item.id !== publicQuestionId),
+    }));
+  }, []);
 
   const addPublicQuestionToMine = useCallback(async (publicQuestionId: string) => {
     if (!user) return;
     const item = state.publicQuestions.find((question) => question.id === publicQuestionId);
     if (!item) throw new Error("公共题目不存在");
     const client = requireClient();
-    const { data: chapter, error: chapterError } = await client
-      .from("chapters")
-      .upsert({
-        user_id: user.id,
-        title: item.chapter_title,
-        sort_order: state.chapters.length + 1,
-      }, { onConflict: "user_id,title" })
-      .select()
-      .single();
-    if (chapterError) throw chapterError;
 
-    const existingCount = state.questions.filter((question) => question.chapter_id === chapter.id).length;
+    let chapter = state.chapters.find((entry) => entry.title === item.chapter_title);
+    if (!chapter) {
+      const { data: existingChapter, error: lookupError } = await client
+        .from("chapters")
+        .select("*")
+        .eq("user_id", user.id)
+        .eq("title", item.chapter_title)
+        .maybeSingle();
+      if (lookupError) throw lookupError;
+
+      if (existingChapter) {
+        chapter = existingChapter as Chapter;
+      } else {
+        const nextChapterOrder =
+          state.chapters.reduce((max, entry) => Math.max(max, entry.sort_order), 0) + 1;
+        const { data: createdChapter, error: chapterError } = await client
+          .from("chapters")
+          .insert({
+            user_id: user.id,
+            title: item.chapter_title,
+            sort_order: nextChapterOrder,
+          })
+          .select()
+          .single();
+        if (chapterError) throw chapterError;
+        chapter = createdChapter as Chapter;
+      }
+    }
+
+    const chapterQuestions = state.questions.filter((question) => question.chapter_id === chapter.id);
+    const existingQuestion = chapterQuestions.find((question) => question.question === item.question);
+    const nextQuestionOrder = existingQuestion
+      ? existingQuestion.sort_order
+      : chapterQuestions.reduce((max, entry) => Math.max(max, entry.sort_order), 0) + 1;
+
     const { error: questionError } = await client.from("questions").upsert({
       user_id: user.id,
       chapter_id: chapter.id,
       question: item.question,
       answer: item.answer,
-      sort_order: existingCount + 1,
+      sort_order: nextQuestionOrder,
     }, { onConflict: "user_id,chapter_id,question" });
     if (questionError) throw questionError;
     await refresh();
-  }, [refresh, state.chapters.length, state.publicQuestions, state.questions, user]);
+  }, [refresh, state.chapters, state.publicQuestions, state.questions, user]);
 
   return {
     ...state,
     favoriteIds,
+    masteryMap,
     loading,
+    publicLoading,
+    publicLoaded,
     message,
     refresh,
+    loadPublicQuestions,
     createChapter,
     updateChapter,
     deleteChapter,
@@ -427,6 +651,7 @@ export function useQuestionBank(user: User | null) {
     reorderQuestions,
     toggleFavorite,
     recordView,
+    setMastery,
     importBank,
     publishQuestion,
     deletePublicQuestion,

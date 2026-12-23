@@ -2,16 +2,16 @@ import { supabase } from "./supabase";
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 
-function getBaseUrl() {
-  if (import.meta.env.PROD) {
-    return "/api/supabase";
-  }
-
+function getDirectUrl(path: string) {
   if (!supabaseUrl) {
     throw new Error("Missing VITE_SUPABASE_URL");
   }
 
-  return supabaseUrl.replace(/\/$/, "");
+  return `${supabaseUrl.replace(/\/$/, "")}${path}`;
+}
+
+function getProxyUrl(path: string) {
+  return `/api/supabase?path=${encodeURIComponent(path)}`;
 }
 
 async function getAccessToken() {
@@ -53,19 +53,33 @@ async function parseResponse(response: Response) {
   return data;
 }
 
-export async function supabaseRest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = await getAccessToken();
-  const baseUrl = getBaseUrl();
-  const url = import.meta.env.PROD ? `${baseUrl}?path=${encodeURIComponent(path)}` : `${baseUrl}${path}`;
+async function shouldRetryDirect(response: Response) {
+  if (response.status !== 502 || !supabaseUrl) return false;
+  const text = await response.clone().text().catch(() => "");
+  return text.toLowerCase().includes("fetch failed");
+}
 
-  const response = await fetch(url, {
+export async function supabaseRest<T>(
+  path: string,
+  init: RequestInit = {},
+  options: { useProxy?: boolean } = {},
+): Promise<T> {
+  const token = await getAccessToken();
+  const useProxy = options.useProxy ?? Boolean(import.meta.env.PROD);
+  const requestInit: RequestInit = {
     ...init,
     headers: {
       apikey: import.meta.env.VITE_SUPABASE_ANON_KEY as string,
       Authorization: `Bearer ${token}`,
       ...init.headers,
     },
-  });
+  };
+
+  let response = await fetch(useProxy ? getProxyUrl(path) : getDirectUrl(path), requestInit);
+
+  if (useProxy && (await shouldRetryDirect(response))) {
+    response = await fetch(getDirectUrl(path), requestInit);
+  }
 
   return parseResponse(response) as Promise<T>;
 }

@@ -16,4 +16,46 @@ describe("renderAnswerMarkdown", () => {
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(html).not.toContain("<script>");
   });
+
+  it("protects C pointer syntax inside inline code from bold parsing", () => {
+    const html = renderAnswerMarkdown("使用 `int **p = &q;` 和 `a * b * c` 以及 **关键结论**");
+
+    expect(html).toContain('<code class="inline-code">int **p = &amp;q;</code>');
+    expect(html).toContain('<code class="inline-code">a * b * c</code>');
+    expect(html).toContain("<strong>关键结论</strong>");
+  });
+
+  it("renders headings, lists, blockquotes, tables, and copyable code headers", () => {
+    const html = renderAnswerMarkdown(
+      [
+        "### 对比总结",
+        "- 第一点",
+        "- 第二点",
+        "",
+        "1. 步骤一",
+        "2. 步骤二",
+        "",
+        "> 面试重点提醒",
+        "",
+        "| 协议 | 线数 |",
+        "| --- | --- |",
+        "| SPI | 4 |",
+        "| I2C | 2 |",
+        "",
+        "```c",
+        "volatile int flag = 0;",
+        "```",
+      ].join("\n"),
+    );
+
+    expect(html).toContain('<h4 class="answer-heading">对比总结</h4>');
+    expect(html).toContain('<ul class="answer-list"><li>第一点</li><li>第二点</li></ul>');
+    expect(html).toContain('<ol class="answer-list"><li>步骤一</li><li>步骤二</li></ol>');
+    expect(html).toContain('<blockquote class="answer-quote">面试重点提醒</blockquote>');
+    expect(html).toContain('<table class="answer-table">');
+    expect(html).toContain("<th>协议</th><th>线数</th>");
+    expect(html).toContain("<td>SPI</td><td>4</td>");
+    expect(html).toContain('<span class="answer-code-lang">c</span>');
+    expect(html).toContain('class="code-copy-btn"');
+  });
 });

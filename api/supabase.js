@@ -3,6 +3,7 @@ const blockedRequestHeaders = new Set([
   "accept-encoding",
   "connection",
   "content-length",
+  "cookie",
   "host",
   "x-forwarded-host",
   "x-forwarded-proto",
@@ -26,24 +27,49 @@ function getSupabaseUrl() {
   return url.replace(/\/$/, "");
 }
 
-function getProxyPath(req) {
-  const rawPath = Array.isArray(req.query.path) ? req.query.path[0] : req.query.path;
-
-  if (typeof rawPath !== "string" || !rawPath.startsWith("/")) {
+export function normalizeProxyPath(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath.startsWith("/") || rawPath.startsWith("//")) {
     return null;
   }
 
-  return rawPath;
+  let parsed;
+  try {
+    parsed = new URL(rawPath, "https://supabase.invalid");
+  } catch {
+    return null;
+  }
+
+  if (parsed.origin !== "https://supabase.invalid") {
+    return null;
+  }
+
+  let decodedPathname;
+  try {
+    decodedPathname = decodeURIComponent(parsed.pathname);
+  } catch {
+    return null;
+  }
+
+  if (decodedPathname.includes("..") || decodedPathname.includes("\\")) {
+    return null;
+  }
+
+  if (!allowedPathPrefixes.some((prefix) => parsed.pathname.startsWith(prefix))) {
+    return null;
+  }
+
+  return `${parsed.pathname}${parsed.search}`;
 }
 
-function isAllowedPath(path) {
-  return allowedPathPrefixes.some((prefix) => path.startsWith(prefix));
+function getProxyPath(req) {
+  const rawPath = Array.isArray(req.query.path) ? req.query.path[0] : req.query.path;
+  return normalizeProxyPath(rawPath);
 }
 
-function createForwardHeaders(req) {
+export function createForwardHeaders(req) {
   const headers = new Headers();
 
-  for (const [name, value] of Object.entries(req.headers)) {
+  for (const [name, value] of Object.entries(req.headers || {})) {
     const normalizedName = name.toLowerCase();
 
     if (blockedRequestHeaders.has(normalizedName) || value == null) {
@@ -98,7 +124,7 @@ export default async function handler(req, res) {
   try {
     const path = getProxyPath(req);
 
-    if (!path || !isAllowedPath(path)) {
+    if (!path) {
       res.status(400).json({ error: "Unsupported Supabase proxy path" });
       return;
     }
@@ -116,12 +142,10 @@ export default async function handler(req, res) {
     copyResponseHeaders(response, res);
     res.status(response.status).send(responseBody);
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Supabase proxy failed";
-    const cause = error && typeof error === "object" && "cause" in error ? error.cause : undefined;
+    const rawMessage = error instanceof Error ? error.message : "";
+    const isNetworkError = rawMessage.toLowerCase().includes("fetch failed");
     res.status(502).json({
-      error: message,
-      cause: cause instanceof Error ? cause.message : String(cause || ""),
-      target: getSupabaseUrl(),
+      error: isNetworkError ? "fetch failed" : "Supabase proxy failed",
     });
   }
 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = "bagu-notes-v2";
+const CACHE_NAME = "bagu-notes-v3";
 const APP_SHELL = ["/", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -15,30 +15,73 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
-self.addEventListener("fetch", (event) => {
-  const url = new URL(event.request.url);
-
-  if (url.origin === self.location.origin && url.pathname.startsWith("/api/")) {
+async function putInCache(request, response) {
+  if (!response || !response.ok || response.type !== "basic") {
     return;
   }
 
+  const cache = await caches.open(CACHE_NAME);
+  await cache.put(request, response.clone());
+}
+
+async function handleImmutableAsset(request) {
+  const cached = await caches.match(request);
+  if (cached) {
+    return cached;
+  }
+
+  try {
+    const response = await fetch(request);
+    await putInCache(request, response);
+    return response;
+  } catch {
+    return Response.error();
+  }
+}
+
+async function handleNetworkFirst(request, isNavigate) {
+  try {
+    const response = await fetch(request);
+    await putInCache(request, response);
+    if (isNavigate && response.ok && response.type === "basic") {
+      await putInCache("/", response);
+    }
+    return response;
+  } catch {
+    const cached = await caches.match(request);
+    if (cached) {
+      return cached;
+    }
+
+    if (isNavigate) {
+      const shell = await caches.match("/");
+      if (shell) {
+        return shell;
+      }
+    }
+
+    return Response.error();
+  }
+}
+
+self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") {
     return;
   }
 
-  event.respondWith(
-    fetch(event.request).catch(async () => {
-      const cached = await caches.match(event.request);
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) {
+    return;
+  }
 
-      if (cached) {
-        return cached;
-      }
+  if (url.pathname.startsWith("/api/")) {
+    return;
+  }
 
-      if (event.request.mode === "navigate") {
-        return caches.match("/");
-      }
+  if (url.pathname.startsWith("/assets/")) {
+    event.respondWith(handleImmutableAsset(event.request));
+    return;
+  }
 
-      return Response.error();
-    }),
-  );
+  event.respondWith(handleNetworkFirst(event.request, event.request.mode === "navigate"));
 });

@@ -102,4 +102,105 @@ describe("ManageView", () => {
     expect(screen.getAllByLabelText("拖动排序章节")).toHaveLength(3);
     expect(screen.getAllByLabelText("拖动排序题目")).toHaveLength(3);
   });
+
+  it("keeps new chapter input separate while editing an existing chapter and supports cancel", () => {
+    const onUpdateChapter = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <ManageView
+        activeQuestionId=""
+        chapters={[chapter("chapter-c", "1. C语言篇"), chapter("chapter-rtos", "2. RTOS篇")]}
+        questions={[]}
+        onCreateChapter={vi.fn().mockResolvedValue(undefined)}
+        onUpdateChapter={onUpdateChapter}
+        onDeleteChapter={vi.fn().mockResolvedValue(undefined)}
+        onSaveQuestion={vi.fn().mockResolvedValue(undefined)}
+        onDeleteQuestion={vi.fn().mockResolvedValue(undefined)}
+        onReorderChapters={vi.fn().mockResolvedValue(undefined)}
+        onReorderQuestions={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const newChapterInput = screen.getByPlaceholderText("新章节名称，例如 C语言篇") as HTMLInputElement;
+    fireEvent.change(newChapterInput, { target: { value: "3. 电机控制篇" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑章节 1. C语言篇" }));
+
+    expect(newChapterInput.value).toBe("3. 电机控制篇");
+    const editInput = screen.getByLabelText("章节名称 1. C语言篇") as HTMLInputElement;
+    fireEvent.change(editInput, { target: { value: "1. C语言进阶" } });
+    expect(newChapterInput.value).toBe("3. 电机控制篇");
+
+    fireEvent.click(screen.getByRole("button", { name: "取消编辑" }));
+    expect(screen.getByLabelText("章节名称 1. C语言篇")).toHaveAttribute("readonly");
+    expect(onUpdateChapter).not.toHaveBeenCalled();
+  });
+
+  it("requires confirmation before deleting a chapter or question", async () => {
+    const onDeleteChapter = vi.fn().mockResolvedValue(undefined);
+    const onDeleteQuestion = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <ManageView
+        activeQuestionId=""
+        chapters={[chapter("chapter-c", "1. C语言篇")]}
+        questions={[question("question-1", "chapter-c", "第一题", "答案一")]}
+        onCreateChapter={vi.fn().mockResolvedValue(undefined)}
+        onUpdateChapter={vi.fn().mockResolvedValue(undefined)}
+        onDeleteChapter={onDeleteChapter}
+        onSaveQuestion={vi.fn().mockResolvedValue(undefined)}
+        onDeleteQuestion={onDeleteQuestion}
+        onReorderChapters={vi.fn().mockResolvedValue(undefined)}
+        onReorderQuestions={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "删除章节 1. C语言篇" }));
+    expect(onDeleteChapter).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toHaveTextContent("1 道题目");
+
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(onDeleteChapter).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "删除章节 1. C语言篇" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(onDeleteChapter).toHaveBeenCalledWith("chapter-c"));
+
+    fireEvent.click(screen.getByRole("button", { name: "删除题目 第一题" }));
+    expect(onDeleteQuestion).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(onDeleteQuestion).toHaveBeenCalledWith("question-1"));
+  });
+
+  it("shows chapter question counts, filters current chapter questions, and previews Markdown answers", () => {
+    render(
+      <ManageView
+        activeQuestionId=""
+        chapters={[chapter("chapter-c", "1. C语言篇")]}
+        questions={[
+          question("q1", "chapter-c", "volatile 关键字", "**防止优化** `int **p`"),
+          question("q2", "chapter-c", "static 关键字", "限定作用域"),
+        ]}
+        onCreateChapter={vi.fn().mockResolvedValue(undefined)}
+        onUpdateChapter={vi.fn().mockResolvedValue(undefined)}
+        onDeleteChapter={vi.fn().mockResolvedValue(undefined)}
+        onSaveQuestion={vi.fn().mockResolvedValue(undefined)}
+        onDeleteQuestion={vi.fn().mockResolvedValue(undefined)}
+        onReorderChapters={vi.fn().mockResolvedValue(undefined)}
+        onReorderQuestions={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(screen.getByText("2 题")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("筛选当前章节题目"), { target: { value: "volatile" } });
+    expect(screen.getByRole("button", { name: "Q1. volatile 关键字" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /static 关键字/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Q1. volatile 关键字" }));
+    fireEvent.click(screen.getByRole("button", { name: "Markdown 预览" }));
+    expect(screen.getByText("防止优化")).toBeInTheDocument();
+    expect(screen.getByText("int **p")).toBeInTheDocument();
+  });
 });

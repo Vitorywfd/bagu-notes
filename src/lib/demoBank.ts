@@ -1,7 +1,7 @@
 import { parseQuestionBankImport } from "./importExport";
 import { reorderChapters as reorderChapterItems, reorderQuestions as reorderQuestionItems } from "./reorder";
 import { sampleBankJson } from "../data/sampleBank";
-import type { Chapter, Favorite, PortableQuestionBank, Progress, PublicQuestion, Question } from "../types";
+import type { Chapter, Favorite, MasteryStatus, PortableQuestionBank, Progress, PublicQuestion, Question } from "../types";
 
 type DemoState = {
   chapters: Chapter[];
@@ -159,6 +159,23 @@ export function createDemoBankStore(seed: DemoState = initialState()) {
     };
   };
 
+  const setMastery = (questionId: string, mastery: MasteryStatus) => {
+    const existing = state.progress.find((item) => item.question_id === questionId);
+    state = {
+      ...state,
+      progress: existing
+        ? state.progress.map((item) =>
+            item.question_id === questionId
+              ? { ...item, viewed_count: Math.max(1, item.viewed_count), last_viewed_at: now(), mastery }
+              : item,
+          )
+        : [
+            ...state.progress,
+            { user_id: DEMO_USER_ID, question_id: questionId, viewed_count: 1, last_viewed_at: now(), mastery },
+          ],
+    };
+  };
+
   const importBank = (rawJson: string) => {
     const bank = parseQuestionBankImport(rawJson);
     for (const chapterInput of bank.chapters) {
@@ -231,6 +248,7 @@ export function createDemoBankStore(seed: DemoState = initialState()) {
     reorderQuestions,
     toggleFavorite,
     recordView,
+    setMastery,
     importBank,
     publishQuestion,
     deletePublicQuestion,
